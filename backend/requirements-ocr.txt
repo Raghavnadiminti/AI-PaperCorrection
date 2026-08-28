@@ -1,0 +1,2 @@
+# OCR dependencies removed in favor of direct Gemini multimodal vision API
+
