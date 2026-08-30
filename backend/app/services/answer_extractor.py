@@ -11,220 +11,187 @@ from app.utils.normalization import normalize_question_number
 logger = logging.getLogger(__name__)
 
 
-class GeminiAnswerRegionItem(BaseModel):
-    page: int = Field(
-        description="The 1-indexed page number where this answer portion is located (e.g. 1, 2, 3)",
-    )
-    box_2d: list[int] = Field(
-        default_factory=lambda: [0, 0, 1000, 1000],
-        description="Bounding box [ymin, xmin, ymax, xmax] on a 0-1000 scale enclosing this portion of the answer on this specific page",
-    )
-    is_continuation: bool = Field(
-        default=False,
-        description="True if this region on this page is a continuation of the answer started on an earlier page",
-    )
-
-
-class GeminiAnswerItem(BaseModel):
+class GeminiPageSegment(BaseModel):
     raw_label: str | None = Field(
         default=None,
-        description="The written question/answer label if present (e.g. '1.', 'Ans 1', 'Q2(a)', '2.', 'Ans 3') or null if unlabelled/continuation",
+        description="Explicit question/answer label written by the student (e.g. '1.', 'Ans 1', 'Q2(a)', '2.', 'Ans 3', 'Q4') or null if unlabelled/continuation from previous page",
     )
     normalized_label: str | None = Field(
         default=None,
-        description="Normalized question number corresponding to the question paper (e.g. '1', '1(a)', '2', '3')",
+        description="Normalized question number (e.g. '1', '1(a)', '2', '3') or null if unlabelled",
     )
     text: str = Field(
-        description="The complete transcribed student answer text across all pages it spans (including all handwriting, calculations, equations, steps, bullet points, and code)",
+        description="The exact transcribed handwritten/typed answer content for this segment on this page (including equations, formulas, calculations, code, and text)",
     )
-    regions: list[GeminiAnswerRegionItem] = Field(
+    box_2d: list[int] = Field(
+        description="Tight bounding box [ymin, xmin, ymax, xmax] on a 0-1000 scale enclosing ONLY the written ink, diagrams, and labels for this segment on this page",
+    )
+    is_continuation_from_previous_page: bool = Field(
+        default=False,
+        description="True if this segment at the top of the page is a continuation of the answer started on the previous page",
+    )
+    continues_to_next_page: bool = Field(
+        default=False,
+        description="True if this answer is unfinished at the bottom of the page and continues onto the next page",
+    )
+    confidence: float = Field(
+        default=0.95,
+        ge=0.0,
+        le=1.0,
+        description="Confidence score between 0.0 and 1.0",
+    )
+
+
+class GeminiPageAnalysisResult(BaseModel):
+    segments: list[GeminiPageSegment] = Field(
         default_factory=list,
-        description="Layout bounding boxes for every page this answer appears on. CRITICAL: If an answer spans multiple pages (e.g. Page 1, Page 2, Page 3), include a region entry for EACH page with its corresponding bounding box!",
-    )
-    pages: list[int] = Field(
-        default_factory=list,
-        description="List of all 1-indexed page numbers where this answer is located (e.g. [1, 2] or [1, 2, 3])",
-    )
-    confidence: float = Field(default=0.95, ge=0.0, le=1.0, description="Confidence score between 0.0 and 1.0")
-
-
-class GeminiAnswerSheetDocumentResult(BaseModel):
-    answers: list[GeminiAnswerItem] = Field(
-        default_factory=list,
-        description="List of all student answers across the document, correctly unified across multiple pages",
+        description="List of distinct handwritten answer segments present on this page",
     )
 
 
-def build_answer_prompt(num_pages: int, questions: list[Question] | None = None) -> str:
-    question_context = ""
-    if questions:
-        q_lines = [f"- Question {q.displayNumber}: {q.text[:150]}" for q in questions]
-        question_context = "\n\nEXAM QUESTION PAPER REFERENCE:\n" + "\n".join(q_lines)
+PAGE_SEGMENTATION_PROMPT = """Analyze this single student answer sheet page carefully.
+Your task is to detect each distinct handwritten/typed answer block on this page and extract precise bounding boxes.
 
-    return f"""You are analyzing a student answer sheet containing {num_pages} page(s) in sequential order (Page 1 to Page {num_pages}).{question_context}
+CRITICAL RULES TO PREVENT ERRORS AND HALLUCINATIONS:
+1. STRICT GROUNDING: ONLY extract answers that are actually written on this page. If a student skipped a question or left space blank, DO NOT invent or assume any answer.
+2. PRECISE BOUNDING BOXES:
+   - For every answer segment, provide [ymin, xmin, ymax, xmax] in 0-1000 normalized coordinates (0=top/left, 1000=bottom/right).
+   - The bounding box must TIGHTLY enclose all handwriting, margin labels, equations, formulas, tables, and student drawings belonging to that answer.
+   - Do NOT output full-page boxes (like [0, 0, 1000, 1000]) unless the student literally filled the entire page with a single answer.
+   - Do NOT overlap boxes of two different questions.
+3. MARGIN & HEADER LABELS:
+   - Look closely in the left margin and headers for student labels like "Q1", "Ans 1", "1(a)", "2.", "Ans 3", "Q.4".
+   - Extract the label into `raw_label` and normalize it into `normalized_label`.
+   - If the student wrote an answer without any number or if it is continuing from the previous page, set `raw_label` and `normalized_label` to null.
+4. MULTI-PAGE CONTINUATIONS:
+   - If the top section of this page is continuing an answer from the previous page, set `is_continuation_from_previous_page: true`.
+   - If the bottom answer on this page is cut off or continues onto the next page, set `continues_to_next_page: true`.
 
-YOUR TASK:
-Identify every distinct answer written by the student across all pages, transcribe the full written content, and provide exact layout bounding boxes.
-
-CRITICAL MULTI-PAGE INSTRUCTIONS:
-- Students frequently write long answers that span across 2, 3, or more pages (e.g. starting on Page 1, continuing on Page 2, and finishing on Page 3).
-- DO NOT split a continuing answer into separate disjoint answers.
-- When an answer continues from Page 1 onto Page 2, group it under the SAME answer entry.
-- In `regions`, provide a separate bounding box `box_2d` for EACH page where the answer appears (e.g., one region with page=1, and another region with page=2).
-- In `pages`, list all pages where the answer appears (e.g., [1, 2]).
-- Transcribe the complete answer content combining all pages into `text`.
-
-BOUNDING BOX ACCURACY REQUIREMENTS:
-- Coordinates [ymin, xmin, ymax, xmax] must use 0 to 1000 normalized integers (0=top/left, 1000=bottom/right of that page).
-- Top edge (ymin): The topmost pixel of written text or question label for this answer on this page.
-- Left edge (xmin): The leftmost stroke of writing, including margin numbers (e.g. 'Ans 1' in margin).
-- Bottom edge (ymax): The bottommost stroke of writing/drawing for this answer on this page.
-- Right edge (xmax): The rightmost stroke of writing/drawing for this answer on this page.
-- Tight bounding: The box MUST enclose all handwriting, diagrams, equations, and drawings belonging to this answer on that page, without overlapping into the next question's answer.
-- Continuation pages: For a continuation on Page 2, ymin is near the top of the written text on Page 2, and ymax is where that answer ends (before the next answer begins).
-
-Return the unified results in the requested JSON schema."""
+Return the results in the requested JSON schema."""
 
 
-def merge_multi_page_continuations(answers: list[Answer]) -> list[Answer]:
-    """Merge answers that have the same normalized label or unlabelled continuation blocks across pages."""
-    if not answers:
-        return []
+def stitch_page_segments(
+    page_results: list[tuple[PageAsset, list[GeminiPageSegment]]]
+) -> list[Answer]:
+    """Stitch per-page segments across sequential pages into coherent, multi-page Answer objects."""
+    answers: list[Answer] = []
+    current_answer: Answer | None = None
 
-    merged: list[Answer] = []
-    by_label: dict[str, Answer] = {}
+    for asset, segments in page_results:
+        logger.info("Stitching page %d: %d segment(s)", asset.page, len(segments))
+        for segment in segments:
+            try:
+                region = gemini_box_to_region(segment.box_2d, asset.page, asset.width, asset.height)
+            except Exception as box_err:
+                logger.warning(
+                    "Page %d: Invalid segment bounding box %s (%s). Clamping or fallback.",
+                    asset.page,
+                    segment.box_2d,
+                    box_err,
+                )
+                try:
+                    clamped_box = [
+                        max(0, min(1000, segment.box_2d[0])),
+                        max(0, min(1000, segment.box_2d[1])),
+                        max(0, min(1000, segment.box_2d[2])),
+                        max(0, min(1000, segment.box_2d[3])),
+                    ]
+                    region = gemini_box_to_region(clamped_box, asset.page, asset.width, asset.height)
+                except Exception:
+                    continue
 
-    for ans in answers:
-        label = ans.normalizedLabel
-        if label and label in by_label:
-            # Merge with existing answer with same label
-            existing = by_label[label]
-            existing.text = f"{existing.text}\n{ans.text}".strip()
-            existing.regions.extend(ans.regions)
-            existing.pages = sorted(list(set(existing.pages + ans.pages)))
-            existing.confidence = min(existing.confidence, ans.confidence)
-            existing.evidence.extend(ans.evidence)
-            logger.info("Merged multi-page answer continuation for label '%s' across pages %s", label, existing.pages)
-        else:
-            # Check if this is an unlabelled answer that continues the immediately preceding answer
-            if not label and merged and ans.pages and merged[-1].pages and ans.pages[0] == merged[-1].pages[-1] + 1:
-                prev = merged[-1]
-                prev.text = f"{prev.text}\n{ans.text}".strip()
-                prev.regions.extend(ans.regions)
-                prev.pages = sorted(list(set(prev.pages + ans.pages)))
-                prev.confidence = min(prev.confidence, ans.confidence)
-                prev.evidence.append(f"Linked unlabelled continuation from page {ans.pages[0]}")
-                logger.info("Attached unlabelled continuation on page %d to preceding answer '%s'", ans.pages[0], prev.rawLabel or prev.normalizedLabel)
+            raw_label = segment.raw_label.strip() if segment.raw_label else None
+            normalized = segment.normalized_label.strip() if segment.normalized_label else (
+                normalize_question_number(raw_label) if raw_label else None
+            )
+
+            # Determine whether this segment continues the current active answer
+            is_continuation = False
+            if current_answer is not None:
+                if segment.is_continuation_from_previous_page:
+                    is_continuation = True
+                elif not raw_label and not normalized:
+                    # Unlabelled segment at top of page or following previous continuation
+                    is_continuation = True
+                elif normalized and current_answer.normalizedLabel == normalized:
+                    # Student explicitly re-wrote the same question number on continuation page
+                    is_continuation = True
+
+            if is_continuation and current_answer is not None:
+                # Append region and text to current answer
+                current_answer.regions.append(region)
+                if asset.page not in current_answer.pages:
+                    current_answer.pages.append(asset.page)
+                current_answer.text = f"{current_answer.text}\n{segment.text.strip()}".strip()
+                current_answer.confidence = min(current_answer.confidence, float(segment.confidence))
+                logger.info(
+                    "Stitched continuation for answer '%s' onto page %d (pages now: %s)",
+                    current_answer.rawLabel or current_answer.normalizedLabel,
+                    asset.page,
+                    current_answer.pages,
+                )
+                if not segment.continues_to_next_page:
+                    current_answer = None
             else:
-                merged.append(ans)
-                if label:
-                    by_label[label] = ans
+                # Start a new distinct Answer
+                actual_pages = [asset.page]
+                evidence_text = (
+                    f"Identified answer with label '{raw_label}' on page {asset.page}"
+                    if raw_label
+                    else f"Identified unlabelled answer segment on page {asset.page}"
+                )
+                new_answer = Answer(
+                    id=f"a_{uuid.uuid4().hex[:12]}",
+                    rawLabel=raw_label,
+                    normalizedLabel=normalized,
+                    text=segment.text.strip(),
+                    regions=[region],
+                    pages=actual_pages,
+                    confidence=max(0.0, min(1.0, float(segment.confidence))),
+                    status=AnswerStatus.UNMATCHED,
+                    evidence=[evidence_text],
+                )
+                answers.append(new_answer)
+                if segment.continues_to_next_page:
+                    current_answer = new_answer
+                else:
+                    current_answer = None
 
-    return merged
+    logger.info("Stitching complete: %d unified answer(s) produced across all pages", len(answers))
+    return answers
 
 
 def extract_answers_with_gemini(
     assets: list[PageAsset],
     gemini: GeminiService,
     questions: list[Question] | None = None,
-    batch_size: int = 8,
 ) -> list[Answer]:
-    """Extract student answers and multi-page layout bounding boxes using Gemini vision."""
+    """Extract student answers and multi-page layout bounding boxes using high-resolution per-page Gemini vision."""
     if not assets:
         return []
 
-    raw_answers: list[Answer] = []
-    assets_by_page = {a.page: a for a in assets}
-    logger.info("Starting multi-page Gemini answer extraction for %d page(s)", len(assets))
+    logger.info("Starting per-page Gemini answer extraction for %d page(s)", len(assets))
+    page_results: list[tuple[PageAsset, list[GeminiPageSegment]]] = []
 
-    # Process pages in batches of up to `batch_size` pages (with 1 page overlap if chunked)
-    chunks: list[list[PageAsset]] = []
-    if len(assets) <= batch_size:
-        chunks = [assets]
-    else:
-        step = max(1, batch_size - 1)
-        for i in range(0, len(assets), step):
-            chunk = assets[i : i + batch_size]
-            if chunk:
-                chunks.append(chunk)
-            if i + batch_size >= len(assets):
-                break
-
-    for chunk_idx, chunk_assets in enumerate(chunks):
-        chunk_pages = [a.page for a in chunk_assets]
-        logger.info("Processing answer sheet chunk %d/%d (pages %s)", chunk_idx + 1, len(chunks), chunk_pages)
-        prompt = build_answer_prompt(len(chunk_assets), questions)
-
+    for asset in sorted(assets, key=lambda a: a.page):
+        logger.info("Analyzing answer sheet page %d (%s)...", asset.page, asset.path.name)
         try:
             result = gemini.analyze(
-                prompt=prompt,
-                image_paths=[a.path for a in chunk_assets],
-                schema=GeminiAnswerSheetDocumentResult,
-                system_instruction="You are an expert exam evaluation AI. Accurately detect student answers across single and multi-page spans with precise bounding boxes in JSON format.",
+                prompt=PAGE_SEGMENTATION_PROMPT,
+                image_paths=[asset.path],
+                schema=GeminiPageAnalysisResult,
+                system_instruction=(
+                    "You are an expert handwritten exam grader and visual grounding AI. "
+                    "Extract accurate bounding boxes for each handwritten answer. "
+                    "Never invent answers that are not present on the page."
+                ),
             )
-            logger.info("Chunk %d: Gemini extracted %d answer item(s)", chunk_idx + 1, len(result.answers))
-
-            for item in result.answers:
-                raw_label = item.raw_label.strip() if item.raw_label else None
-                normalized = item.normalized_label.strip() if item.normalized_label else normalize_question_number(raw_label)
-                if normalized:
-                    normalized = normalize_question_number(normalized) or normalized
-
-                regions_list: list[Region] = []
-                # Map each region in item.regions
-                for r_item in item.regions:
-                    # Account for chunk page numbering or absolute page numbering
-                    page_num = r_item.page
-                    if page_num not in assets_by_page:
-                        # Check if 1-indexed relative to chunk
-                        if 1 <= page_num <= len(chunk_assets):
-                            page_num = chunk_assets[page_num - 1].page
-
-                    asset = assets_by_page.get(page_num)
-                    if not asset:
-                        logger.warning("Invalid page %d in answer region, skipping region", r_item.page)
-                        continue
-
-                    try:
-                        reg = gemini_box_to_region(r_item.box_2d, page_num, asset.width, asset.height)
-                        regions_list.append(reg)
-                    except Exception as box_err:
-                        logger.warning("Invalid box %s on page %d: %s", r_item.box_2d, page_num, box_err)
-
-                # Fallback if regions list was empty but pages was provided
-                if not regions_list and item.pages:
-                    for p in item.pages:
-                        page_num = p if p in assets_by_page else (chunk_assets[p - 1].page if 1 <= p <= len(chunk_assets) else None)
-                        asset = assets_by_page.get(page_num)
-                        if asset:
-                            try:
-                                reg = gemini_box_to_region([50, 50, 950, 950], asset.page, asset.width, asset.height)
-                                regions_list.append(reg)
-                            except Exception:
-                                pass
-
-                if not regions_list:
-                    continue
-
-                actual_pages = sorted(list(set(r.page for r in regions_list)))
-                evidence_text = f"Gemini identified answer for label '{raw_label or normalized}' across page(s) {actual_pages}"
-                ans = Answer(
-                    id=f"a_{uuid.uuid4().hex[:12]}",
-                    rawLabel=raw_label,
-                    normalizedLabel=normalized,
-                    text=item.text.strip(),
-                    regions=regions_list,
-                    pages=actual_pages,
-                    confidence=max(0.0, min(1.0, float(item.confidence))),
-                    status=AnswerStatus.UNMATCHED,
-                    evidence=[evidence_text],
-                )
-                raw_answers.append(ans)
+            logger.info("Page %d: Gemini found %d segment(s)", asset.page, len(result.segments))
+            page_results.append((asset, result.segments))
         except Exception as exc:
-            logger.error("Failed to extract answers from chunk (pages %s): %s", chunk_pages, exc, exc_info=True)
+            logger.error("Failed to extract segments from page %d (%s): %s", asset.page, asset.path.name, exc, exc_info=True)
             raise
 
-    # Merge multi-page continuations and deduplicate
-    unified_answers = merge_multi_page_continuations(raw_answers)
-    logger.info("Completed answer extraction: %d unified answer(s) across all pages", len(unified_answers))
+    # Stitch segments across all pages into clean multi-page answers
+    unified_answers = stitch_page_segments(page_results)
     return unified_answers

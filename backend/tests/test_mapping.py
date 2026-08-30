@@ -40,3 +40,34 @@ def test_high_confidence_unlabelled_semantic_match():
     mapping = map_answers([q], [a])[0]
     assert mapping.status == "ANSWERED"
     assert mapping.method == "SEMANTIC_MATCH"
+
+
+def test_skipped_question_zero_hallucination():
+    # Student answers Q1 and Q3, skipping Q2 completely
+    q1 = question("q1", "1", order=0, text="Explain photosynthesis")
+    q2 = question("q2", "2", order=1, text="Describe mitosis stages")
+    q3 = question("q3", "3", order=2, text="What is Ohm's law")
+
+    a1 = answer("a1", label="1", text="Photosynthesis explanation")
+    a3 = answer("a3", label="3", text="Ohm's law V=IR")
+
+    mappings = map_answers([q1, q2, q3], [a1, a3])
+    assert len(mappings) == 3
+
+    # Q1 mapped
+    assert mappings[0].questionId == "q1"
+    assert mappings[0].status == "ANSWERED"
+    assert mappings[0].answerId == "a1"
+    assert len(mappings[0].regions) == 1
+
+    # Q2 strictly UNANSWERED (0 hallucinated boxes)
+    assert mappings[1].questionId == "q2"
+    assert mappings[1].status == "UNANSWERED"
+    assert mappings[1].answerId is None
+    assert len(mappings[1].regions) == 0
+
+    # Q3 mapped
+    assert mappings[2].questionId == "q3"
+    assert mappings[2].status == "ANSWERED"
+    assert mappings[2].answerId == "a3"
+    assert len(mappings[2].regions) == 1

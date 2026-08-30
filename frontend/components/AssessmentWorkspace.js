@@ -6,9 +6,10 @@ import ProcessingPanel from "./ProcessingPanel";
 import ResultsWorkspace from "./ResultsWorkspace";
 import UploadPanel from "./UploadPanel";
 
-export default function AssessmentWorkspace() {
-  const [state, setState] = useState({ view: "upload", busy: false, jobId: null, processing: null, result: null, error: null });
 
+export default function AssessmentWorkspace({ closeSidebar }) {
+ 
+  const [state, setState] = useState({ view: "upload", busy: false, jobId: null, processing: null, result: null, error: null });
   async function submit(question, answer) {
     setState((old) => ({ ...old, busy: true, error: null }));
     try {
@@ -16,6 +17,11 @@ export default function AssessmentWorkspace() {
       setState({ view: "processing", busy: false, jobId: job.id, processing: job.processing, result: null, error: null });
     } catch (error) { setState((old) => ({ ...old, busy: false, error: error.message })); }
   }
+useEffect(() => {
+  if (state.view === "results") {
+    closeSidebar();
+  }
+}, [state.view, closeSidebar]);
 
   useEffect(() => {
     if (state.view !== "processing" || !state.jobId) return;
@@ -26,8 +32,10 @@ export default function AssessmentWorkspace() {
         if (cancelled) return;
         if (["COMPLETED", "DEGRADED"].includes(job.processing.stage)) {
           clearInterval(timer);
+          
           const result = await getResult(state.jobId);
-          if (!cancelled) setState((old) => ({ ...old, view: "results", processing: job.processing, result }));
+          if (!cancelled){  
+             setState((old) => ({ ...old, view: "results", processing: job.processing, result }));}
         } else if (job.processing.stage === "ERROR") {
           clearInterval(timer);
           setState((old) => ({ ...old, view: "error", processing: job.processing, error: job.error?.message || "Processing failed." }));
@@ -39,7 +47,8 @@ export default function AssessmentWorkspace() {
 
   const reset = () => setState({ view: "upload", busy: false, jobId: null, processing: null, result: null, error: null });
   if (state.view === "processing") return <ProcessingPanel processing={state.processing} />;
-  if (state.view === "results") return <ResultsWorkspace result={state.result} onReset={reset} />;
+  if (state.view === "results") return <ResultsWorkspace result={state.result}onReset={reset} 
+/>;
   if (state.view === "error") return <ErrorPanel message={state.error} onReset={reset} />;
   return <div className="px-4"><UploadPanel onSubmit={submit} busy={state.busy} />{state.error && <p role="alert" className="mx-auto mt-4 max-w-3xl rounded-xl bg-rose-50 p-3 text-center text-sm text-rose-700">{state.error}</p>}</div>;
 }

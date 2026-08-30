@@ -4,29 +4,166 @@ import { useMemo, useState } from "react";
 import { absoluteAssetUrl } from "@/lib/api";
 
 export default function DocumentViewer({ document, regions }) {
-  const regionPages = useMemo(() => [...new Set(regions.map((region) => region.page))], [regions]);
+  const regionPages = useMemo(() => [...new Set(regions.map((r) => r.page))], [regions]);
   const [page, setPage] = useState(regionPages[0] || 1);
   const [zoom, setZoom] = useState(1);
-  const pageData = document.pages.find((item) => item.page === page) || document.pages[0];
-  const visible = regions.filter((region) => region.page === page);
+  const pageData = document.pages.find((p) => p.page === page) || document.pages[0];
+  const visible = regions.filter((r) => r.page === page);
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-slate-100">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-3">
-        <div className="flex items-center gap-2">
-          <button aria-label="Previous page" disabled={page <= 1} onClick={() => setPage((value) => value - 1)} className="viewer-button">←</button>
-          <span className="min-w-24 text-center text-xs font-medium text-slate-600">Page {page} of {document.pageCount}</span>
-          <button aria-label="Next page" disabled={page >= document.pageCount} onClick={() => setPage((value) => value + 1)} className="viewer-button">→</button>
+    <div
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        background: "#f8fafc",
+        minHeight: 0,
+        overflow: "hidden",
+      }}
+    >
+      {/* Toolbar */}
+      <div
+        style={{
+          flexShrink: 0,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          padding: "8px 14px",
+          background: "white",
+          borderBottom: "1px solid #e2e8f0",
+          gap: 10,
+        }}
+      >
+        {/* Zoom controls (left) */}
+        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <button
+            className="viewer-button"
+            onClick={() => setZoom((z) => Math.max(0.5, z - 0.25))}
+            aria-label="Zoom out"
+          >
+            −
+          </button>
+          <span style={{ fontSize: 11, color: "#64748b", fontWeight: 600, minWidth: 42, textAlign: "center" }}>
+            {Math.round(zoom * 100)}%
+          </span>
+          <button
+            className="viewer-button"
+            onClick={() => setZoom((z) => Math.min(3, z + 0.25))}
+            aria-label="Zoom in"
+          >
+            +
+          </button>
+          <button className="viewer-button" style={{ padding: "0 8px" }} onClick={() => setZoom(1)}>
+            Fit
+          </button>
         </div>
-        <div className="flex items-center gap-2"><button aria-label="Zoom out" onClick={() => setZoom((value) => Math.max(.5, value - .25))} className="viewer-button">−</button><span className="w-12 text-center text-xs text-slate-600">{Math.round(zoom * 100)}%</span><button aria-label="Zoom in" onClick={() => setZoom((value) => Math.min(2.5, value + .25))} className="viewer-button">+</button><button onClick={() => setZoom(1)} className="viewer-button px-3">Fit</button></div>
+
+        {/* Page navigation (right) */}
+        <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <button
+            className="viewer-button"
+            aria-label="Previous page"
+            disabled={page <= 1}
+            onClick={() => setPage((p) => p - 1)}
+          >
+            ‹
+          </button>
+          <span style={{ fontSize: 11, color: "#64748b", fontWeight: 600, minWidth: 72, textAlign: "center" }}>
+            Page {page} of {document.pageCount}
+          </span>
+          <button
+            className="viewer-button"
+            aria-label="Next page"
+            disabled={page >= document.pageCount}
+            onClick={() => setPage((p) => p + 1)}
+          >
+            ›
+          </button>
+        </div>
       </div>
-      {regionPages.length > 1 && <div className="flex gap-2 border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs text-amber-800"><span>Answer continues:</span>{regionPages.map((number) => <button key={number} onClick={() => setPage(number)} className={`underline ${page === number ? "font-bold" : ""}`}>page {number}</button>)}</div>}
-      <div className="min-h-0 flex-1 overflow-auto p-5">
-        <div className="relative mx-auto origin-top bg-white shadow-xl" style={{ width: `${Math.min(pageData.width, 900) * zoom}px`, aspectRatio: `${pageData.width}/${pageData.height}` }}>
-          {/* The server controls this authenticated/ephemeral source; plain img keeps overlays dimensionally exact. */}
+
+      {/* Multi-page continuation notice */}
+      {regionPages.length > 1 && (
+        <div
+          style={{
+            flexShrink: 0,
+            display: "flex",
+            alignItems: "center",
+            gap: 8,
+            padding: "6px 14px",
+            background: "#fffbeb",
+            borderBottom: "1px solid #fde68a",
+            fontSize: 11,
+            color: "#92400e",
+          }}
+        >
+          <span>Answer continues:</span>
+          {regionPages.map((num) => (
+            <button
+              key={num}
+              onClick={() => setPage(num)}
+              style={{
+                background: "none",
+                border: "none",
+                padding: 0,
+                fontSize: 11,
+                fontWeight: page === num ? 800 : 600,
+                color: "#f97316",
+                textDecoration: "underline",
+                cursor: "pointer",
+              }}
+            >
+              page {num}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Page canvas */}
+      <div
+        style={{
+          flex: 1,
+          overflow: "auto",
+          display: "flex",
+          alignItems: "flex-start",
+          justifyContent: "center",
+          padding: 20,
+        }}
+      >
+        <div
+          style={{
+            position: "relative",
+            width: Math.min(pageData.width, 860) * zoom,
+            aspectRatio: `${pageData.width}/${pageData.height}`,
+            background: "white",
+            boxShadow: "0 4px 24px rgba(0,0,0,0.12)",
+            flexShrink: 0,
+          }}
+        >
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={absoluteAssetUrl(pageData.imageUrl)} alt={`Student answer sheet page ${page}`} className="absolute inset-0 size-full select-none" draggable="false" />
-          {visible.map((region, index) => <div key={`${page}-${index}`} aria-label="Mapped answer region" className="absolute rounded-md border-2 border-amber-500 bg-amber-300/25 shadow-[0_0_0_2px_rgba(255,255,255,.7)]" style={{ left: `${region.bbox.x / region.pageWidth * 100}%`, top: `${region.bbox.y / region.pageHeight * 100}%`, width: `${region.bbox.width / region.pageWidth * 100}%`, height: `${region.bbox.height / region.pageHeight * 100}%` }} />)}
+          <img
+            src={absoluteAssetUrl(pageData.imageUrl)}
+            alt={`Answer sheet page ${page}`}
+            style={{ position: "absolute", inset: 0, width: "100%", height: "100%", userSelect: "none" }}
+            draggable={false}
+          />
+          {visible.map((region, idx) => (
+            <div
+              key={`${page}-${idx}`}
+              aria-label="Mapped answer region"
+              style={{
+                position: "absolute",
+                left: `${(region.bbox.x / region.pageWidth) * 100}%`,
+                top: `${(region.bbox.y / region.pageHeight) * 100}%`,
+                width: `${(region.bbox.width / region.pageWidth) * 100}%`,
+                height: `${(region.bbox.height / region.pageHeight) * 100}%`,
+                border: "2.5px solid #f97316",
+                borderRadius: 4,
+                background: "rgba(249,115,22,0.08)",
+                boxShadow: "0 0 0 2px rgba(255,255,255,0.7)",
+                pointerEvents: "none",
+              }}
+            />
+          ))}
         </div>
       </div>
     </div>

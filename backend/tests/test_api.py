@@ -6,9 +6,8 @@ from PIL import Image
 
 from app.main import app
 from app.services.answer_extractor import (
-    GeminiAnswerItem,
-    GeminiAnswerRegionItem,
-    GeminiAnswerSheetDocumentResult,
+    GeminiPageAnalysisResult,
+    GeminiPageSegment,
 )
 from app.services.question_extractor import GeminiQuestionItem, GeminiQuestionPaperPageResult
 
@@ -33,17 +32,14 @@ class FakeGemini:
                     )
                 ]
             )
-        elif schema == GeminiAnswerSheetDocumentResult:
-            return GeminiAnswerSheetDocumentResult(
-                answers=[
-                    GeminiAnswerItem(
+        elif schema == GeminiPageAnalysisResult:
+            return GeminiPageAnalysisResult(
+                segments=[
+                    GeminiPageSegment(
                         raw_label="Ans 1",
                         normalized_label="1",
                         text="Photosynthesis uses light energy and chlorophyll",
-                        regions=[
-                            GeminiAnswerRegionItem(page=1, box_2d=[100, 50, 400, 950])
-                        ],
-                        pages=[1],
+                        box_2d=[100, 50, 400, 950],
                         confidence=0.96,
                     )
                 ]
