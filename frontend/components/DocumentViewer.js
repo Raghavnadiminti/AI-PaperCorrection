@@ -6,7 +6,7 @@ import { absoluteAssetUrl } from "@/lib/api";
 export default function DocumentViewer({ document, regions }) {
   const regionPages = useMemo(() => [...new Set(regions.map((r) => r.page))], [regions]);
   const [page, setPage] = useState(regionPages[0] || 1);
-  const [zoom, setZoom] = useState(1);
+  const [zoom, setZoom] = useState(0.75);
   const pageData = document.pages.find((p) => p.page === page) || document.pages[0];
   const visible = regions.filter((r) => r.page === page);
 
